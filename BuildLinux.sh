@@ -11,7 +11,7 @@ function check_available_memory_and_disk() {
     FREE_DISK_KB=$(df -k . | tail -1 | awk '{print $4}')
     MIN_DISK_KB=$((10 * 1024 * 1024))
 
-    if [ ${FREE_MEM_GB} -le ${MIN_MEM_GB} ]; then
+    if [ "${FREE_MEM_GB}" -lt "${MIN_MEM_GB}" ]; then
         echo -e "\nERROR: Bambu Studio Builder requires at least ${MIN_MEM_GB}G of 'available' mem (system has only ${FREE_MEM_GB}G available)"
         echo && free -h && echo
         exit 2
@@ -44,6 +44,7 @@ unset name
 while getopts ":1fbcdghirsu" opt; do
   case ${opt} in
     1 )
+        FORCE_SINGLE_CORE=1
         export CMAKE_BUILD_PARALLEL_LEVEL=1
         ;;
     f )
@@ -82,8 +83,8 @@ then
     exit 0
 fi
 
-DISTRIBUTION=$(awk -F= '/^ID=/ {print $2}' /etc/os-release)
-VERSION=$(awk -F= '/^VERSION_ID=/ {print $2}' /etc/os-release)
+DISTRIBUTION=$(awk -F= '/^ID=/ {print $2}' /etc/os-release | tr -d '"')
+VERSION=$(awk -F= '/^VERSION_ID=/ {print $2}' /etc/os-release | tr -d '"')
 # OSLIKE is a space-delineated list of similar distributions
 OSLIKE=$(awk -F= '/^ID_LIKE=/ {print $2}' /etc/os-release | tr -d '"')
 
@@ -96,7 +97,7 @@ for CANDIDATE in ${DISTRIBUTION} ${OSLIKE}; do
     fi
 done
 
-if [ -z ${TARGET_DISTRO} ]
+if [ -z "${TARGET_DISTRO}" ]
 then
     echo "Your distribution does not appear to be currently supported by these build scripts"
     exit 1
@@ -104,6 +105,14 @@ fi
 
 echo "OS distribution is '${DISTRIBUTION}'.  Using package dependencies for '${TARGET_DISTRO}'."
 source ./linux.d/${TARGET_DISTRO}
+
+CMAKE_IGNORE_PREFIX_ARGS=()
+if [[ -n "${CONDA_PREFIX}" ]]
+then
+    echo "Detected active Conda environment at '${CONDA_PREFIX}'."
+    echo "Ignoring it for CMake dependency discovery to avoid mixed toolchains."
+    CMAKE_IGNORE_PREFIX_ARGS+=("-DCMAKE_IGNORE_PREFIX_PATH=${CONDA_PREFIX}")
+fi
 
 echo "FOUND_GTK3=${FOUND_GTK3}"
 if [[ -z "${FOUND_GTK3_DEV}" ]]
@@ -125,7 +134,10 @@ then
     check_available_memory_and_disk
 fi
 
-if ! [[ -n "${DISABLE_PARALLEL_LIMIT}" ]]
+if [[ -n "${FORCE_SINGLE_CORE}" ]]
+then
+    echo "Using single-threaded build mode (-1)."
+elif ! [[ -n "${DISABLE_PARALLEL_LIMIT}" ]]
 then
     FREE_MEM_GB=$(free -g -t | grep 'Mem' | rev | cut -d" " -f1 | rev)
     MAX_THREADS=$((FREE_MEM_GB * 10 / 25))
@@ -153,20 +165,26 @@ then
     if [[ -n "${BUILD_DEBUG}" ]]
     then
         # have to build deps with debug & release or the cmake won't find everything it needs
-        mkdir deps/build/release
-        cmake -S deps -B deps/build/release -G Ninja -DDESTDIR="../destdir" ${BUILD_ARGS}
+        mkdir -p deps/build/release
+        cmake -S deps -B deps/build/release -G Ninja -DDESTDIR="../destdir" ${BUILD_ARGS} "${CMAKE_IGNORE_PREFIX_ARGS[@]}"
         cmake --build deps/build/release
         BUILD_ARGS="${BUILD_ARGS} -DCMAKE_BUILD_TYPE=Debug"
     fi
 
     echo "cmake -S deps -B deps/build -G Ninja ${BUILD_ARGS}"
-    cmake -S deps -B deps/build -G Ninja ${BUILD_ARGS}
+    cmake -S deps -B deps/build -G Ninja ${BUILD_ARGS} "${CMAKE_IGNORE_PREFIX_ARGS[@]}"
     cmake --build deps/build
 fi
 
 if [[ -n "${BUILD_BAMBU_STUDIO}" ]]
 then
     echo "Configuring BambuStudio..."
+    if [ ! -d "${PWD}/deps/build/destdir/usr/local" ]
+    then
+        echo "Missing dependency toolchain at deps/build/destdir/usr/local."
+        echo "Run './BuildLinux.sh -d' first (and './BuildLinux.sh -u' if packages are not installed)."
+        exit 1
+    fi
     if [[ -n "${CLEAN_BUILD}" ]]
     then
         rm -fr build
@@ -186,6 +204,7 @@ then
     cmake -S . -B build -G Ninja \
         -DCMAKE_PREFIX_PATH="${PWD}/deps/build/destdir/usr/local" \
         -DSLIC3R_STATIC=1 \
+        "${CMAKE_IGNORE_PREFIX_ARGS[@]}" \
         ${BUILD_ARGS}
     echo "done"
     echo "Building BambuStudio ..."

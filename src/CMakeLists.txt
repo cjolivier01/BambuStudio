@@ -60,6 +60,14 @@ if (SLIC3R_GUI)
     find_package(JPEG QUIET)
     find_package(TIFF QUIET)
 
+    # On glibc systems iconv is provided by libc. wx-config may still contain
+    # a stale standalone libiconv entry if wxWidgets was configured while a
+    # Conda environment was active, which otherwise produces a stray -liconv.
+    find_package(Iconv)
+    if(Iconv_IS_BUILT_IN)
+        list(FILTER wxWidgets_LIBRARIES EXCLUDE REGEX "[Ii][Cc][Oo][Nn][Vv]")
+    endif()
+
     string(REGEX MATCH "wxpng" WX_PNG_BUILTIN ${wxWidgets_LIBRARIES})
     if (PNG_FOUND AND NOT WX_PNG_BUILTIN)
         list(FILTER wxWidgets_LIBRARIES EXCLUDE REGEX png)

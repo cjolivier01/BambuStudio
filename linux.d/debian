@@ -25,7 +25,6 @@ REQUIRED_DEV_PACKAGES=(
     libxkbcommon-dev
     libtool
     libunwind-dev
-    libfuse2
     texinfo
     nasm
     yasm
@@ -35,16 +34,17 @@ REQUIRED_DEV_PACKAGES=(
 
 if [[ -n "$UPDATE_LIB" ]]
 then
-    # for ubuntu 22+ and 23+:
-    ubu_major_version="$(grep VERSION_ID /etc/os-release | cut -d "=" -f 2 | cut -d "." -f 1 | tr -d /\"/)"
-    if [ $ubu_major_version = "22" ] || [ $ubu_major_version = "23" ]
+    distro_major_version="${VERSION%%.*}"
+    if [[ "${DISTRIBUTION}" == "ubuntu" && "${distro_major_version}" =~ ^[0-9]+$ && "${distro_major_version}" -ge 24 ]]
     then
-        REQUIRED_DEV_PACKAGES+=(libwebkit2gtk-4.0-dev curl libfuse-dev libssl-dev libcurl4-openssl-dev m4)
-    elif [ $ubu_major_version = "24" ]
+        # Ubuntu 24.04 and newer use the WebKitGTK 4.1 API and the
+        # time_t-64 build of the FUSE 2 runtime library.
+        REQUIRED_DEV_PACKAGES+=(libwebkit2gtk-4.1-dev libfuse2t64)
+    elif [[ "${DISTRIBUTION}" == "ubuntu" && ( "${distro_major_version}" == "22" || "${distro_major_version}" == "23" ) ]]
     then
-        REQUIRED_DEV_PACKAGES+=(libwebkit2gtk-4.1-dev)
+        REQUIRED_DEV_PACKAGES+=(libwebkit2gtk-4.0-dev libfuse2 curl libfuse-dev libssl-dev libcurl4-openssl-dev m4)
     else
-        REQUIRED_DEV_PACKAGES+=(libwebkit2gtk-4.0-dev)
+        REQUIRED_DEV_PACKAGES+=(libwebkit2gtk-4.0-dev libfuse2)
     fi
     if [[ -n "$BUILD_DEBUG" ]]
     then

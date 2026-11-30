@@ -131,6 +131,13 @@ if (NOT WIN32 AND NOT APPLE)
     set_target_properties(BambuStudio PROPERTIES OUTPUT_NAME "bambu-studio")
     set(SLIC3R_APP_CMD "bambu-studio")
     configure_file(${CMAKE_CURRENT_SOURCE_DIR}/platform/unix/BuildLinuxImage.sh.in ${CMAKE_CURRENT_BINARY_DIR}/BuildLinuxImage.sh @ONLY)
+    configure_file(${CMAKE_CURRENT_SOURCE_DIR}/platform/unix/BuildLinuxDeb.sh.in ${CMAKE_CURRENT_BINARY_DIR}/BuildLinuxDeb.sh @ONLY)
+    add_custom_target(deb
+        COMMAND bash ${CMAKE_CURRENT_BINARY_DIR}/BuildLinuxDeb.sh
+        WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+        COMMENT "Building Debian package"
+        VERBATIM)
+    add_dependencies(deb BambuStudio)
 endif ()
 
 target_link_libraries(BambuStudio libslic3r cereal)

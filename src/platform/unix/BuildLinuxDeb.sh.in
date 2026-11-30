@@ -1,0 +1,176 @@
+#!/bin/bash
+#
+# Build a Debian package from an already-compiled BambuStudio build tree.
+# Configured by CMake; invoke it through 'cmake --build build --target deb',
+# './BuildLinux.sh -p', or directly.
+#
+# The package mirrors the AppImage layout: the binary and its bundled shared
+# libraries live together under /opt so the $ORIGIN rpath keeps resolving, and
+# the resources sit one level up from the binary where BambuStudio looks for
+# them.  Only the desktop entry, icons and a launcher go into /usr.
+
+set -e
+
+APP_CMD="@SLIC3R_APP_CMD@"
+APP_KEY="@SLIC3R_APP_KEY@"
+APP_VERSION="@SLIC3R_VERSION@"
+BUILD_TYPE="@CMAKE_BUILD_TYPE@"
+BIN_DIR="@CMAKE_CURRENT_BINARY_DIR@"
+RESOURCES_DIR="@SLIC3R_RESOURCES_DIR@"
+SOURCE_DIR="@CMAKE_SOURCE_DIR@"
+BUILD_DIR="@CMAKE_BINARY_DIR@"
+
+OUTPUT_DIR="${1:-${BUILD_DIR}}"
+PKG_NAME="${APP_CMD}"
+INSTALL_PREFIX="/opt/${PKG_NAME}"
+
+for tool in dpkg dpkg-deb dpkg-shlibdeps; do
+    if ! command -v "${tool}" >/dev/null 2>&1; then
+        echo "ERROR: '${tool}' not found.  Install it with 'sudo apt install dpkg-dev'."
+        exit 1
+    fi
+done
+
+if [ ! -x "${BIN_DIR}/${APP_CMD}" ]; then
+    echo "ERROR: ${BIN_DIR}/${APP_CMD} not found.  Run './BuildLinux.sh -s' first."
+    exit 1
+fi
+
+ARCH="$(dpkg --print-architecture)"
+STAGE="${BUILD_DIR}/deb/${PKG_NAME}_${APP_VERSION}_${ARCH}"
+
+echo -n "[1/4] Staging package tree..."
+rm -rf "${STAGE}"
+mkdir -p "${STAGE}/DEBIAN" \
+         "${STAGE}${INSTALL_PREFIX}/bin" \
+         "${STAGE}/usr/bin" \
+         "${STAGE}/usr/share/applications" \
+         "${STAGE}/usr/share/doc/${PKG_NAME}"
+
+install -m 755 "${BIN_DIR}/${APP_CMD}" "${STAGE}${INSTALL_PREFIX}/bin/${APP_CMD}"
+
+# Shared libraries shipped alongside the binary (ffmpeg); the executable finds
+# them through its $ORIGIN rpath, so they must stay in the same directory.
+shopt -s nullglob
+for lib in "${BIN_DIR}"/*.so*; do
+    cp -a "${lib}" "${STAGE}${INSTALL_PREFIX}/bin/"
+done
+shopt -u nullglob
+
+cp -a "${RESOURCES_DIR}" "${STAGE}${INSTALL_PREFIX}/resources"
+
+install -m 644 "${SOURCE_DIR}/src/platform/unix/${APP_KEY}.desktop" \
+               "${STAGE}/usr/share/applications/${APP_KEY}.desktop"
+for size in 32 128 192; do
+    icon_dir="${STAGE}/usr/share/icons/hicolor/${size}x${size}/apps"
+    mkdir -p "${icon_dir}"
+    install -m 644 "${RESOURCES_DIR}/images/${APP_KEY}_${size}px.png" "${icon_dir}/${APP_KEY}.png"
+done
+
+install -m 644 "${SOURCE_DIR}/LICENSE" "${STAGE}/usr/share/doc/${PKG_NAME}/copyright"
+
+cat > "${STAGE}/usr/bin/${APP_CMD}" <<EOF
+#!/bin/bash
+# Launcher for ${APP_KEY} installed under ${INSTALL_PREFIX}.
+export LD_LIBRARY_PATH="${INSTALL_PREFIX}/bin\${LD_LIBRARY_PATH:+:\${LD_LIBRARY_PATH}}"
+
+# ${APP_KEY} segfaults on systems where locale info is not as expected
+# (i.e. Holo-ISO arch-based distro).  Set BAMBU_STUDIO_LC_ALL to override.
+export LC_ALL="\${BAMBU_STUDIO_LC_ALL:-C}"
+
+exec "${INSTALL_PREFIX}/bin/${APP_CMD}" "\$@"
+EOF
+chmod 755 "${STAGE}/usr/bin/${APP_CMD}"
+echo "done"
+
+echo -n "[2/4] Stripping binaries..."
+if [ "${BUILD_TYPE}" = "Debug" ]; then
+    echo "skipped (debug build)"
+elif ! command -v strip >/dev/null 2>&1; then
+    echo "skipped ('strip' not found)"
+else
+    find "${STAGE}${INSTALL_PREFIX}/bin" -type f \
+        -exec strip --strip-unneeded {} + 2>/dev/null || true
+    echo "done"
+fi
+
+echo -n "[3/4] Resolving runtime dependencies..."
+# dpkg-shlibdeps insists on being run from a source package, so give it a
+# throwaway one.  The bundled libraries belong to no package, hence -l and
+# --ignore-missing-info.
+SHLIBDEPS_DIR="$(mktemp -d)"
+trap 'rm -rf "${SHLIBDEPS_DIR}"' EXIT
+mkdir -p "${SHLIBDEPS_DIR}/debian"
+cat > "${SHLIBDEPS_DIR}/debian/control" <<EOF
+Source: ${PKG_NAME}
+
+Package: ${PKG_NAME}
+Architecture: ${ARCH}
+EOF
+
+DEPENDS="$(cd "${SHLIBDEPS_DIR}" && dpkg-shlibdeps -O --ignore-missing-info \
+    -l"${STAGE}${INSTALL_PREFIX}/bin" \
+    "${STAGE}${INSTALL_PREFIX}/bin/${APP_CMD}" 2>/dev/null \
+    | sed -n 's/^shlibs:Depends=//p')"
+if [ -z "${DEPENDS}" ]; then
+    echo
+    echo "WARNING: dpkg-shlibdeps produced no dependencies; the package will declare none."
+else
+    echo "done"
+fi
+
+echo -n "[4/4] Building .deb..."
+MAINTAINER_NAME="${DEBFULLNAME:-$(git -C "${SOURCE_DIR}" config user.name 2>/dev/null || true)}"
+MAINTAINER_MAIL="${DEBEMAIL:-$(git -C "${SOURCE_DIR}" config user.email 2>/dev/null || true)}"
+[ -n "${MAINTAINER_NAME}" ] || MAINTAINER_NAME="${USER:-unknown}"
+[ -n "${MAINTAINER_MAIL}" ] || MAINTAINER_MAIL="${USER:-unknown}@$(hostname)"
+
+{
+    echo "Package: ${PKG_NAME}"
+    echo "Version: ${APP_VERSION}"
+    echo "Architecture: ${ARCH}"
+    echo "Maintainer: ${MAINTAINER_NAME} <${MAINTAINER_MAIL}>"
+    echo "Installed-Size: $(du -ks --exclude=DEBIAN "${STAGE}" | cut -f1)"
+    [ -n "${DEPENDS}" ] && echo "Depends: ${DEPENDS}"
+    echo "Section: graphics"
+    echo "Priority: optional"
+    echo "Homepage: https://github.com/bambulab/BambuStudio"
+    echo "Description: ${APP_KEY} - 3D printing slicing software"
+    echo " ${APP_KEY} is a cutting-edge, feature-rich slicing software for"
+    echo " Bambu Lab and other FDM 3D printers."
+} > "${STAGE}/DEBIAN/control"
+
+cat > "${STAGE}/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database -q /usr/share/applications || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -q -f -t /usr/share/icons/hicolor || true
+    fi
+fi
+EOF
+
+cat > "${STAGE}/DEBIAN/postrm" <<'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database -q /usr/share/applications || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -q -f -t /usr/share/icons/hicolor || true
+    fi
+fi
+EOF
+
+chmod 755 "${STAGE}/DEBIAN/postinst" "${STAGE}/DEBIAN/postrm"
+
+mkdir -p "${OUTPUT_DIR}"
+DEB_FILE="${OUTPUT_DIR}/${PKG_NAME}_${APP_VERSION}_${ARCH}.deb"
+dpkg-deb --root-owner-group --build "${STAGE}" "${DEB_FILE}" >/dev/null
+echo "done"
+
+echo "Created ${DEB_FILE}"

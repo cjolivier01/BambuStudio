@@ -7,9 +7,17 @@ else()
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-	set(_glfw_use_wayland "-DGLFW_USE_WAYLAND=ON")
+    # Wayland support in this GLFW fork requires ECM. Fall back to X11 when ECM
+    # is unavailable so dependency builds still work on minimal environments.
+    find_package(ECM QUIET)
+    if(ECM_FOUND)
+        set(_glfw_use_wayland "-DGLFW_USE_WAYLAND=ON")
+    else()
+        message(WARNING "ECM not found; forcing GLFW_USE_WAYLAND=OFF")
+        set(_glfw_use_wayland "-DGLFW_USE_WAYLAND=OFF")
+    endif()
 else()
-	set(_glfw_use_wayland "-DGLFW_USE_WAYLAND=OFF")
+    set(_glfw_use_wayland "-DGLFW_USE_WAYLAND=OFF")
 endif()
 
 bambustudio_add_cmake_project(GLFW

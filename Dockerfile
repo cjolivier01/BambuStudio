@@ -110,6 +110,9 @@ USER $USER
 # Build dependencies in ./deps
 RUN ./BuildLinux.sh -d
 
+# DeviceWeb keeps its Node.js tools outside the source tree.
+RUN sudo install -d -o $UID -g $GID /node-cache
+
 # Build slic3r
 RUN ./BuildLinux.sh -s
 
